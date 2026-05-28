@@ -13,7 +13,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span, Text},
-    widgets::{Block, Borders, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Wrap},
+    widgets::{Block, Borders, Paragraph, Wrap},
     Frame, Terminal,
 };
 use ratatui::prelude::CrosstermBackend;
@@ -611,7 +611,13 @@ fn draw(f: &mut Frame, app: &App) {
             else { Color::White };
             let display = if app.status_h_scroll > 0 {
                 l.chars().skip(app.status_h_scroll as usize).collect::<String>()
-            } else { l.clone() };
+            } else {
+                // Truncate to fit inner width
+                let max_w = (inner.width as usize).max(1);
+                if l.chars().count() > max_w {
+                    l.chars().take(max_w).collect::<String>()
+                } else { l.clone() }
+            };
             let mut line = Line::styled(display, Style::default().fg(style));
             if app.focus == 1 && idx + s_off == app.status_selected {
                 line = line.patch_style(
@@ -624,24 +630,6 @@ fn draw(f: &mut Frame, app: &App) {
             .border_style(Style::default().fg(Color::Cyan));
         f.render_widget(status_block, chunks[0]);
         f.render_widget(Paragraph::new(status_text).wrap(Wrap { trim: false }), inner);
-
-        // Status horizontal scrollbar
-        let max_w: usize = app.status_lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
-        let view_w = (inner.width as usize).max(1);
-        if max_w > view_w {
-            let mut h_state = ScrollbarState::new(max_w).position(app.status_h_scroll as usize);
-            let h_inner = Rect {
-                x: inner.x,
-                y: inner.y + inner.height.saturating_sub(1),
-                width: inner.width,
-                height: 1,
-            };
-            let h_sb = Scrollbar::new(ScrollbarOrientation::HorizontalBottom)
-                .thumb_symbol("█").track_symbol(Some("╌"))
-                .begin_symbol(Some("◀")).end_symbol(Some("▶"))
-                .thumb_style(Style::default().fg(Color::DarkGray));
-            f.render_stateful_widget(h_sb, h_inner, &mut h_state);
-        }
     }
 
     // Log panel
@@ -711,24 +699,6 @@ fn draw(f: &mut Frame, app: &App) {
     .block(block);
 
     f.render_widget(para, log_area);
-
-    // Horizontal scrollbar
-    let max_w: usize = app.lines[offset..end].iter().map(|l| l.len()).max().unwrap_or(0);
-    let view_w = (inner.width as usize).max(1);
-    if max_w > view_w {
-        let mut h_state = ScrollbarState::new(max_w).position(app.h_scroll as usize);
-        let h_inner = Rect {
-            x: inner.x,
-            y: inner.y + inner.height.saturating_sub(1),
-            width: inner.width,
-            height: 1,
-        };
-        let h_sb = Scrollbar::new(ScrollbarOrientation::HorizontalBottom)
-            .thumb_symbol("█").track_symbol(Some("╌"))
-            .begin_symbol(Some("◀")).end_symbol(Some("▶"))
-            .thumb_style(Style::default().fg(Color::DarkGray));
-        f.render_stateful_widget(h_sb, h_inner, &mut h_state);
-    }
 }
 
 fn inner_rect(outer: Rect) -> Rect {
