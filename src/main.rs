@@ -415,8 +415,8 @@ fn ansi_to_line(raw: &str, h_scroll: usize) -> Line<'static> {
     let display: String = if h_scroll > 0 {
         clean.chars().skip(h_scroll).collect()
     } else { clean };
-    // Use ANSI spans from raw for coloring
-    let mut spans = Vec::new();
+    // Use ANSI spans from raw for coloring, prefixed with dim vertical bar
+    let mut spans = vec![Span::styled("│ ", Style::default().fg(Color::DarkGray))];
     let mut byte_off = 0;
     let mut char_count = 0;
     let mut in_ansi = false;
@@ -430,9 +430,10 @@ fn ansi_to_line(raw: &str, h_scroll: usize) -> Line<'static> {
         char_count += 1;
     }
     if byte_off > 0 || h_scroll == 0 {
-        spans = ansi_to_spans(&raw[byte_off..]);
+        spans.extend(ansi_to_spans(&raw[byte_off..]));
     }
-    if spans.is_empty() { Line::from(display) } else { Line::from(spans) }
+    if spans.len() <= 1 { Line::from(format!("│ {}", display)) }
+    else { Line::from(spans) }
 }
 
 fn style_line_full(graph: &str, raw_ansi: &str) -> Line<'static> {
@@ -934,6 +935,18 @@ fn main() -> io::Result<()> {
                             if (rel_row as usize) < app.scroll.viewport_height {
                                 let idx = app.scroll.offset + rel_row as usize;
                                 if idx < app.lines.len() {
+                                    // Click on already-selected line → toggle expand
+                                    if idx == app.selected {
+                                        if let Some(hash) = app.selected_hash() {
+                                            if app.expanded_hash.as_deref() == Some(&hash) {
+                                                app.expanded_hash = None;
+                                                app.expanded_lines.clear();
+                                            } else {
+                                                app.expanded_hash = Some(hash.clone());
+                                                app.expanded_lines = run_show(&hash);
+                                            }
+                                        }
+                                    }
                                     app.selected = idx;
                                 }
                             }
