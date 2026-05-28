@@ -636,13 +636,17 @@ fn draw(f: &mut Frame, app: &App) {
     let log_area = chunks[1];
     let inner = inner_rect(log_area);
     let vp = (inner.height as usize).max(1);
-    let total = app.lines.len();
-    let offset = app.scroll.offset.min(total.saturating_sub(vp));
-    let end = (offset + vp).min(total);
+    // Count non-filtered lines for accurate viewport
+    let visible_total = app.lines.iter()
+        .filter(|l| !is_simple_connector(l) && !is_empty_jj(l))
+        .count();
+    let offset = app.scroll.offset.min(visible_total.saturating_sub(vp));
 
     let visible: Vec<(usize, Line)> = {
-        app.lines[offset..end].iter().enumerate()
+        app.lines.iter().enumerate()
             .filter(|(_, raw)| !is_simple_connector(raw) && !is_empty_jj(raw))
+            .skip(offset)
+            .take(vp)
             .map(|(i, raw)| {
                 let abs_idx = offset + i;
                 // Find prev non-connector for fork detection
@@ -652,7 +656,7 @@ fn draw(f: &mut Frame, app: &App) {
                         .map(|s| s.as_str())
                 } else { None };
                 // Find next non-connector line for transform context
-                let next_raw = app.lines[abs_idx + 1..end].iter()
+                let next_raw = app.lines[abs_idx + 1..].iter()
                     .find(|l| !is_simple_connector(l))
                     .map(|s| s.as_str());
                 let transformed = transform_graph(raw, prev_raw, next_raw);
@@ -678,12 +682,12 @@ fn draw(f: &mut Frame, app: &App) {
         }).flatten().collect()
     };
 
-    let title = if total == 0 {
+    let title = if visible_total == 0 {
         " Log ".to_string()
-    } else if total <= vp {
-        format!(" Log ({total}) ")
+    } else if visible_total <= vp {
+        format!(" Log ({visible_total}) ")
     } else {
-        format!(" Log ({}-{}/{total}) ", offset + 1, end)
+        format!(" Log ({}-{}/{visible_total}) ", offset + 1, (offset + vp).min(visible_total))
     };
 
     let block = Block::default()
