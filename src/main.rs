@@ -142,12 +142,13 @@ fn is_simple_connector(raw: &str) -> bool {
 
 fn is_empty_jj(raw: &str) -> bool {
     // Line has a hash but no commit message after the graph prefix
-    let prefix_end = raw.char_indices()
+    let clean = strip_ansi(raw);
+    let prefix_end = clean.char_indices()
         .take_while(|(_, c)| matches!(c, '*' | '|' | '\\' | '/' | '-' | ' '))
         .last()
         .map(|(idx, c)| idx + c.len_utf8())
         .unwrap_or(0);
-    let after = raw[prefix_end..].trim();
+    let after = clean[prefix_end..].trim();
     !after.is_empty() && after.len() >= 7 && after.chars().all(|c| c.is_ascii_hexdigit())
 }
 
