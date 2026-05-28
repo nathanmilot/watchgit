@@ -107,7 +107,8 @@ fn run_show(hash: &str) -> Vec<String> {
 
 fn extract_hash(line: &str) -> Option<String> {
     // Skip graph chars, find first hex run of 7+
-    let chars: Vec<char> = line.chars().collect();
+    let clean = strip_ansi(line);
+    let chars: Vec<char> = clean.chars().collect();
     let mut i = 0;
     while i < chars.len() {
         if chars[i].is_ascii_hexdigit() {
