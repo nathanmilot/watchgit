@@ -630,8 +630,10 @@ fn draw(f: &mut Frame, app: &App) {
         let status_block = Block::default().borders(Borders::ALL)
             .title(" Status ")
             .border_style(Style::default().fg(Color::Cyan));
-        f.render_widget(status_block, chunks[0]);
-        f.render_widget(Paragraph::new(status_text).wrap(Wrap { trim: false }), inner);
+        f.render_widget(
+            Paragraph::new(status_text).block(status_block).wrap(Wrap { trim: true }),
+            chunks[0],
+        );
     }
 
     // Log panel
