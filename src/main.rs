@@ -892,21 +892,19 @@ fn main() -> io::Result<()> {
                             // Scroll status panel + move selection
                             if matches!(mouse.kind, MouseEventKind::ScrollDown) {
                                 app.status_scroll.scroll_down(3, app.status_lines.len());
-                                if app.status_selected + 1 < app.status_lines.len() {
-                                    app.status_selected += 1;
-                                }
+                                app.status_selected = (app.status_selected + 3).min(app.status_lines.len().saturating_sub(1));
                             } else {
                                 app.status_scroll.scroll_up(3);
-                                if app.status_selected > 0 { app.status_selected -= 1; }
+                                app.status_selected = app.status_selected.saturating_sub(3);
                             }
                         } else {
                             // Scroll log panel + move selection
                             if matches!(mouse.kind, MouseEventKind::ScrollDown) {
                                 app.scroll.scroll_down(3, app.lines.len());
-                                if app.selected + 1 < app.lines.len() { app.selected += 1; }
+                                app.selected = (app.selected + 3).min(app.lines.len().saturating_sub(1));
                             } else {
                                 app.scroll.scroll_up(3);
-                                if app.selected > 0 { app.selected -= 1; }
+                                app.selected = app.selected.saturating_sub(3);
                             }
                             app.clamp_scroll();
                         }
