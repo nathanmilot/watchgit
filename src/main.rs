@@ -343,7 +343,7 @@ fn ansi_to_spans(s: &str) -> Vec<Span<'static>> {
                         1 => style = style.add_modifier(Modifier::BOLD),
                         31 => style = style.fg(Color::Red),
                         32 => style = style.fg(Color::Green),
-                        33 => style = style.fg(Color::Indexed(214)), // amber for commit hashes
+                        33 => style = style.fg(Color::Yellow),
                         34 => style = style.fg(Color::Blue),
                         35 => style = style.fg(Color::Magenta),
                         36 => style = style.fg(Color::Cyan),
@@ -463,7 +463,7 @@ fn style_line_full(graph: &str, raw_ansi: &str) -> Line<'static> {
     if pos > hash_start && pos - hash_start >= 7 {
         spans.push(Span::styled(
             text_chars[hash_start..pos].iter().collect::<String>(),
-            Style::default().fg(Color::Indexed(214)),
+            Style::default().fg(Color::Yellow),
         ));
     }
     // Whitespace after hash
