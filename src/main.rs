@@ -637,7 +637,8 @@ fn draw(f: &mut Frame, app: &App) {
                 height: 1,
             };
             let h_sb = Scrollbar::new(ScrollbarOrientation::HorizontalBottom)
-                .thumb_symbol("█").track_symbol(Some("─"));
+                .thumb_symbol("█").track_symbol(Some("─"))
+                .begin_symbol(Some("◀")).end_symbol(Some("▶"));
             f.render_stateful_widget(h_sb, h_inner, &mut h_state);
         }
     }
@@ -722,7 +723,8 @@ fn draw(f: &mut Frame, app: &App) {
             height: 1,
         };
         let h_sb = Scrollbar::new(ScrollbarOrientation::HorizontalBottom)
-            .thumb_symbol("█").track_symbol(Some("─"));
+            .thumb_symbol("█").track_symbol(Some("─"))
+            .begin_symbol(Some("◀")).end_symbol(Some("▶"));
         f.render_stateful_widget(h_sb, h_inner, &mut h_state);
     }
 }
