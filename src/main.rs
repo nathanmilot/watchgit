@@ -611,15 +611,20 @@ fn draw(f: &mut Frame, app: &App) {
             else if l.starts_with("??") { Color::Magenta }
             else if l.starts_with("Branch:") { Color::Cyan }
             else { Color::White };
-            let display = if app.status_h_scroll > 0 {
+            let mut display = if app.status_h_scroll > 0 {
                 l.chars().skip(app.status_h_scroll as usize).collect::<String>()
             } else {
-                // Truncate to fit inner width
                 let max_w = (inner.width as usize).max(1);
                 if l.chars().count() > max_w {
                     l.chars().take(max_w).collect::<String>()
                 } else { l.clone() }
             };
+            // Pad to full inner width to prevent ghosting
+            let w = display.chars().count();
+            let max_w = (inner.width as usize).max(1);
+            if w < max_w {
+                display.push_str(&" ".repeat(max_w - w));
+            }
             let mut line = Line::styled(display, Style::default().fg(style));
             if app.focus == 1 && idx + s_off == app.status_selected {
                 line = line.patch_style(
