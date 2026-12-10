@@ -1,330 +1,474 @@
 mod ansi;
+mod config;
+mod dag;
 mod git;
-mod graph;
-mod app;
-mod ui;
+mod lanes;
+mod logger;
+mod sys;
+mod theme;
+mod tui;
+mod watcher;
+
+#[cfg(test)]
 mod tests;
 
-use std::io;
-use std::sync::mpsc;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crossterm::{
-    event::{self, Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind},
-    execute,
-    terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
+use crate::config::Config;
+use crate::git::{fetch_repo_snapshot, RepoState};
+use crate::logger::{get_log_path, init_logger, log_msg};
+use crate::sys::{
+    drain_fd, get_terminal_size, setup_signals, trigger_wake, PollFd, TerminalRawGuard, WakePipe,
+    POLLIN, SIGINT_TRIGGERED, SIGWINCH_TRIGGERED,
 };
-use notify::{RecursiveMode, Watcher};
-use ratatui::prelude::CrosstermBackend;
-use ratatui::Terminal;
+use crate::theme::{Theme, ALL_THEMES};
+use crate::tui::{now_unix_secs, BgEvent, TuiApp};
+use crate::watcher::{compute_fs_sig, is_git_repo, resolve_git_dir, resolve_repo_root};
 
-use crate::app::App;
-use crate::ansi::strip_ansi;
-use crate::ui::draw;
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct CliArgs {
+    pub watch_dir: String,
+    pub once: bool,
+    pub config_path: Option<PathBuf>,
+    pub theme: Option<String>,
+    pub collapse_status: Option<bool>,
+    pub collapse_diff: Option<bool>,
+    pub collapse_log: Option<bool>,
+    pub collapse_stacks: Option<bool>,
+    pub collapse_all: Option<bool>,
+    pub full_paths: Option<bool>,
+    pub limit: Option<usize>,
+    pub gh: Option<bool>,
+    pub fixed_cols: Option<usize>,
+    pub fixed_rows: Option<usize>,
+    pub expand_targets: Vec<String>,
+}
 
-fn main() -> io::Result<()> {
-    let args: Vec<String> = std::env::args().collect();
+impl Default for CliArgs {
+    fn default() -> Self {
+        Self {
+            watch_dir: String::from("."),
+            once: false,
+            config_path: None,
+            theme: None,
+            collapse_status: None,
+            collapse_diff: None,
+            collapse_log: None,
+            collapse_stacks: None,
+            collapse_all: None,
+            full_paths: None,
+            limit: None,
+            gh: None,
+            fixed_cols: None,
+            fixed_rows: None,
+            expand_targets: Vec::new(),
+        }
+    }
+}
 
-    // Parse CLI flags
-    let mut debounce_ms: u64 = 500;
-    let mut i = 1;
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CliOutcome {
+    Run(CliArgs),
+    Help,
+    Version,
+}
+
+pub(crate) fn parse_cli_args<I, S>(args: I) -> Result<CliOutcome, String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let args: Vec<String> = args.into_iter().map(|s| s.as_ref().to_string()).collect();
+    let mut parsed = CliArgs::default();
+    let mut i = 0;
+
+    let next_val = |flag: &str, idx: &mut usize| -> Result<String, String> {
+        if *idx + 1 >= args.len() {
+            return Err(format!("missing value for '{}'", flag));
+        }
+        *idx += 1;
+        Ok(args[*idx].clone())
+    };
+    let parse_usize = |flag: &str, val: &str| -> Result<usize, String> {
+        val.parse::<usize>()
+            .map_err(|_| format!("invalid integer '{}' for '{}'", val, flag))
+    };
+
     while i < args.len() {
-        match args[i].as_str() {
-            "--help" | "-h" => {
-                println!("watchgit — interactive git log TUI\n");
-                println!("Usage: watchgit [OPTIONS]\n");
-                println!("Options:");
-                println!("  --debounce <ms>   File change debounce in ms (default: 500)");
-                println!("  --help, -h        Show this help");
-                println!("  --version, -V     Show version");
-                return Ok(());
+        let arg = &args[i];
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(CliOutcome::Help),
+            "-V" | "--version" => return Ok(CliOutcome::Version),
+            "--once" => parsed.once = true,
+            "--no-gh" => parsed.gh = Some(false),
+            "--gh" => parsed.gh = Some(true),
+            "--collapse-status" => parsed.collapse_status = Some(true),
+            "--expand-status" => parsed.collapse_status = Some(false),
+            "--collapse-diff" => parsed.collapse_diff = Some(true),
+            "--expand-diff" => parsed.collapse_diff = Some(false),
+            "--collapse-log" => parsed.collapse_log = Some(true),
+            "--expand-log" => parsed.collapse_log = Some(false),
+            "--collapse-stacks" | "--collapse-branches" => parsed.collapse_stacks = Some(true),
+            "--expand-stacks" | "--expand-branches" => parsed.collapse_stacks = Some(false),
+            "--collapse-all" => parsed.collapse_all = Some(true),
+            "--expand-all" => parsed.collapse_all = Some(false),
+            "--full-paths" => parsed.full_paths = Some(true),
+            "--short-paths" => parsed.full_paths = Some(false),
+            "--config" => {
+                parsed.config_path = Some(PathBuf::from(next_val(arg, &mut i)?));
             }
-            "--version" | "-V" => {
-                println!("watchgit {}", env!("CARGO_PKG_VERSION"));
-                return Ok(());
+            "--theme" => {
+                parsed.theme = Some(next_val(arg, &mut i)?);
+            }
+            "--cols" => {
+                let v = next_val(arg, &mut i)?;
+                parsed.fixed_cols = Some(parse_usize(arg, &v)?);
+            }
+            "--rows" => {
+                let v = next_val(arg, &mut i)?;
+                parsed.fixed_rows = Some(parse_usize(arg, &v)?);
+            }
+            "-n" | "--limit" => {
+                let v = next_val(arg, &mut i)?;
+                parsed.limit = Some(parse_usize(arg, &v)?);
+            }
+            "--expand" => {
+                parsed.expand_targets.push(next_val(arg, &mut i)?);
             }
             "--debounce" => {
-                i += 1;
-                if let Some(val) = args.get(i) {
-                    debounce_ms = val.parse().unwrap_or(500);
+                // Legacy CLI flag accepted for backwards compatibility
+                let _ = next_val(arg, &mut i)?;
+            }
+            other => {
+                if let Some(v) = other.strip_prefix("--config=") {
+                    parsed.config_path = Some(PathBuf::from(v));
+                } else if let Some(v) = other.strip_prefix("--theme=") {
+                    parsed.theme = Some(v.to_string());
+                } else if let Some(v) = other.strip_prefix("--limit=") {
+                    parsed.limit = Some(parse_usize("--limit", v)?);
+                } else if let Some(v) = other.strip_prefix("-n=") {
+                    parsed.limit = Some(parse_usize("-n", v)?);
+                } else if let Some(v) = other.strip_prefix("--cols=") {
+                    parsed.fixed_cols = Some(parse_usize("--cols", v)?);
+                } else if let Some(v) = other.strip_prefix("--rows=") {
+                    parsed.fixed_rows = Some(parse_usize("--rows", v)?);
+                } else if let Some(v) = other.strip_prefix("--expand=") {
+                    parsed.expand_targets.push(v.to_string());
+                } else if other.starts_with("--debounce=") {
+                    // Legacy CLI flag accepted for backwards compatibility
+                } else if other.starts_with('-') {
+                    return Err(format!("unknown option '{}'", other));
+                } else {
+                    parsed.watch_dir = other.to_string();
                 }
             }
-            _ => {}
         }
         i += 1;
     }
 
-    enable_raw_mode()?;
-    let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen, crossterm::event::EnableMouseCapture)?;
-    let backend = CrosstermBackend::new(stdout);
-    let mut terminal = Terminal::new(backend)?;
+    Ok(CliOutcome::Run(parsed))
+}
 
-    let mut app = App::new(debounce_ms);
-    app.refresh();
+fn print_help() {
+    let default_cfg = Config::default_path();
+    println!(
+        "watchgit {} — zero-dependency interactive git TUI\n\n\
+         Usage: watchgit [OPTIONS] [DIR]\n\n\
+         Options:\n  \
+           --config <PATH>       Path to TOML config file (default: {})\n  \
+           --theme <NAME>        Theme override ({})\n  \
+           --collapse-status     Start with Status section collapsed\n  \
+           --expand-status       Start with Status section expanded\n  \
+           --collapse-diff       Start with Diff section collapsed\n  \
+           --expand-diff         Start with Diff section expanded\n  \
+           --collapse-log        Start with Log section collapsed\n  \
+           --expand-log          Start with Log section expanded\n  \
+           --collapse-stacks     Start with linear stacks folded\n  \
+           --expand-stacks       Start with stacks unfolded\n  \
+           --collapse-all        Start with all commits collapsed to 1-line pills\n  \
+           --expand-all          Start with all commits expanded\n  \
+           --full-paths          Show full repository-relative paths\n  \
+           --short-paths         Show disambiguated short paths\n  \
+           -n, --limit <N>       Maximum commits shown in log (5..=500)\n  \
+           --expand <TARGET>     Pre-expand file or commit hash (e.g. HEAD)\n  \
+           --no-gh               Disable async GitHub PR/CI badges\n  \
+           --once                Render once to stdout and exit\n  \
+           --cols <N>            Fixed column width override\n  \
+           --rows <N>            Fixed row height override\n  \
+           -V, --version         Print version\n  \
+           -h, --help            Print this help message",
+        env!("CARGO_PKG_VERSION"),
+        default_cfg.display(),
+        ALL_THEMES.join(", ")
+    );
+}
 
-    let (tx, rx) = mpsc::channel();
-    let mut watcher = notify::recommended_watcher(move |res: Result<notify::Event, notify::Error>| {
-        if res.is_ok() {
-            let _ = tx.send(());
+fn main() {
+    let cli = match parse_cli_args(std::env::args().skip(1)) {
+        Ok(CliOutcome::Help) => {
+            print_help();
+            return;
         }
-    }).expect("watcher");
-    watcher.watch(std::path::Path::new(".git"), RecursiveMode::Recursive).expect("watch .git");
-
-    let tick = Duration::from_millis(250);
-    let mut last_fs = Instant::now();
-    let debounce = Duration::from_millis(debounce_ms);
-    let mut last_poll = Instant::now();
-    let poll_interval = Duration::from_secs(3);
-
-    loop {
-        // Update viewport (account for status panel + borders)
-        let total_h = terminal.get_frame().area().height;
-        let status_h = if app.has_real_status() {
-            (app.status_lines.len() as u16 + 2).min(total_h / 3)
-        } else { 0 };
-        app.status_h = status_h;
-        app.log_y = status_h; // log block starts right after status block
-        let available = total_h.saturating_sub(status_h + 3);
-        app.scroll.viewport_height = (available as usize).max(1);
-        // Status viewport: inner area of status panel (height - 2 borders)
-        if status_h > 0 {
-            app.status_scroll.viewport_height = (status_h.saturating_sub(2) as usize).max(1);
+        Ok(CliOutcome::Version) => {
+            println!("watchgit {}", env!("CARGO_PKG_VERSION"));
+            return;
         }
-        app.clamp_scroll();
+        Ok(CliOutcome::Run(args)) => args,
+        Err(msg) => {
+            eprintln!("watchgit: {}\nRun 'watchgit --help' for usage.", msg);
+            std::process::exit(2);
+        }
+    };
 
-        terminal.draw(|f| draw(f, &app))?;
+    if !std::path::Path::new(&cli.watch_dir).exists() {
+        eprintln!("watchgit: path '{}' does not exist", cli.watch_dir);
+        std::process::exit(1);
+    }
+    if !is_git_repo(&cli.watch_dir) {
+        eprintln!(
+            "watchgit: '{}' is not inside a git repository",
+            cli.watch_dir
+        );
+        std::process::exit(1);
+    }
 
-        if event::poll(tick)? {
-            match event::read()? {
-                Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
-                    KeyCode::Char('q') => break,
-                    KeyCode::Char('c') if key.modifiers.contains(event::KeyModifiers::CONTROL) => break,
-                    KeyCode::Tab => {
-                        if app.focus == 0 {
-                            // Toggle expand/collapse for selected commit
-                            if let Some(hash) = app.selected_hash() {
-                                if app.expanded_hash.as_deref() == Some(&hash) {
-                                    app.expanded_hash = None;
-                                    app.expanded_lines.clear();
-                                } else {
-                                    app.expanded_hash = Some(hash.clone());
-                                    app.expanded_lines = crate::git::run_show(&hash);
-                                }
-                            }
-                        } else {
-                            app.focus = 0; // toggle back to log
-                        }
-                    }
-                    KeyCode::Up | KeyCode::Char('k') => {
-                        if app.focus == 1 {
-                            if app.status_selected > 0 { app.status_selected -= 1; }
-                        } else {
-                            if app.selected > 0 {
-                                app.selected -= 1;
-                                while app.selected > 0 && app.selected_hash().is_none() {
-                                    app.selected -= 1;
-                                }
-                            }
-                            app.clamp_scroll();
-                            // Update expanded view if showing a commit
-                            if app.expanded_hash.is_some() {
-                                if let Some(hash) = app.selected_hash() {
-                                    if app.expanded_hash.as_deref() != Some(&hash) {
-                                        app.expanded_hash = Some(hash.clone());
-                                        app.expanded_lines = crate::git::run_show(&hash);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    KeyCode::Down | KeyCode::Char('j') => {
-                        if app.focus == 1 {
-                            if app.status_selected + 1 < app.status_lines.len() { app.status_selected += 1; }
-                        } else {
-                            if app.selected + 1 < app.lines.len() {
-                                app.selected += 1;
-                                while app.selected + 1 < app.lines.len() && app.selected_hash().is_none() {
-                                    app.selected += 1;
-                                }
-                            }
-                            app.clamp_scroll();
-                            // Update expanded view if showing a commit
-                            if app.expanded_hash.is_some() {
-                                if let Some(hash) = app.selected_hash() {
-                                    if app.expanded_hash.as_deref() != Some(&hash) {
-                                        app.expanded_hash = Some(hash.clone());
-                                        app.expanded_lines = crate::git::run_show(&hash);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    KeyCode::PageUp => {
-                        if app.focus == 1 {
-                            app.status_scroll.scroll_up(app.status_scroll.viewport_height.max(1));
-                            app.status_selected = app.status_selected.saturating_sub(
-                                app.status_scroll.viewport_height.max(1));
-                        } else {
-                            let vp = app.scroll.viewport_height.max(1);
-                            // Find current visible position and jump back
-                            if let Some(pos) = app.visible_indices.iter().position(|&i| i == app.selected) {
-                                let new_pos = pos.saturating_sub(vp);
-                                app.selected = app.visible_indices[new_pos];
-                            }
-                            app.clamp_scroll();
-                        }
-                    }
-                    KeyCode::PageDown => {
-                        if app.focus == 1 {
-                            app.status_scroll.scroll_down(app.status_scroll.viewport_height.max(1), app.status_lines.len());
-                            app.status_selected = (app.status_selected + app.status_scroll.viewport_height.max(1))
-                                .min(app.status_lines.len().saturating_sub(1));
-                        } else {
-                            let vp = app.scroll.viewport_height.max(1);
-                            // Find current visible position and jump forward
-                            if let Some(pos) = app.visible_indices.iter().position(|&i| i == app.selected) {
-                                let new_pos = (pos + vp).min(app.visible_indices.len().saturating_sub(1));
-                                app.selected = app.visible_indices[new_pos];
-                            }
-                            app.clamp_scroll();
-                        }
-                    }
-                    KeyCode::Home => {
-                        if app.focus == 1 { app.status_h_scroll = 0; }
-                        else { app.h_scroll = 0; }
-                    }
-                    KeyCode::End => {
-                        if app.focus == 1 {
-                            if let Some(line) = app.status_lines.get(app.status_selected) {
-                                let view_w = ((terminal.get_frame().area().width.saturating_sub(2)) as usize).max(1);
-                                let line_w = line.chars().count();
-                                app.status_h_scroll = line_w.saturating_sub(view_w) as u16;
-                            }
-                        } else {
-                            if let Some(line) = app.lines.get(app.selected) {
-                                let view_w = ((terminal.get_frame().area().width.saturating_sub(2)) as usize).max(1);
-                                let line_w = strip_ansi(line).chars().count();
-                                app.h_scroll = line_w.saturating_sub(view_w) as u16;
-                            }
-                        }
-                    }
-                    KeyCode::Enter => {
-                        if app.focus == 1 {
-                            // Copy selected status line (file path)
-                            if let Some(line) = app.status_lines.get(app.status_selected) {
-                                // Extract file path: strip leading status flags (M, A, D, ??)
-                                let path = line.trim_start_matches(|c: char| c == 'M' || c == 'A' || c == 'D' || c == '?' || c == ' ').to_string();
-                                let _ = arboard::Clipboard::new().and_then(|mut c| c.set_text(path));
-                            }
-                        } else if let Some(hash) = app.selected_hash() {
-                            let _ = arboard::Clipboard::new().and_then(|mut c| c.set_text(hash));
-                        }
-                    }
-                    KeyCode::Left | KeyCode::Char('h') => {
-                        if app.focus == 1 { app.status_h_scroll = app.status_h_scroll.saturating_sub(1); }
-                        else { app.h_scroll = app.h_scroll.saturating_sub(1); }
-                    }
-                    KeyCode::Right | KeyCode::Char('l') => {
-                        if app.focus == 1 { app.status_h_scroll = app.status_h_scroll.saturating_add(1); }
-                        else { app.h_scroll = app.h_scroll.saturating_add(1); }
-                    }
-                    _ => {}
-                },
-                Event::Mouse(mouse) => match mouse.kind {
-                    MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
-                        if app.status_h > 0 && mouse.row < app.log_y {
-                            // Scroll status panel + move selection
-                            if matches!(mouse.kind, MouseEventKind::ScrollDown) {
-                                app.status_scroll.scroll_down(3, app.status_lines.len());
-                                app.status_selected = (app.status_selected + 3).min(app.status_lines.len().saturating_sub(1));
-                            } else {
-                                app.status_scroll.scroll_up(3);
-                                app.status_selected = app.status_selected.saturating_sub(3);
-                            }
-                        } else {
-                            // Scroll log panel + move selection
-                            if matches!(mouse.kind, MouseEventKind::ScrollDown) {
-                                app.scroll.scroll_down(3, app.visible_indices.len());
-                                app.selected = (app.selected + 3).min(app.lines.len().saturating_sub(1));
-                            } else {
-                                app.scroll.scroll_up(3);
-                                app.selected = app.selected.saturating_sub(3);
-                            }
-                            app.clamp_scroll();
-                        }
-                    }
-                    MouseEventKind::Down(MouseButton::Left) => {
-                        let a = terminal.get_frame().area();
-                        let has_status = app.has_real_status();
-                        let status_h = if has_status {
-                            (app.status_lines.len() as u16 + 2).min(a.height / 3)
-                        } else { 0 };
-                        if status_h > 0 && mouse.row >= a.y + 1 && mouse.row < a.y + status_h {
-                            // Click in status panel: focus it, select line
-                            app.focus = 1;
-                            let rel_row = mouse.row.saturating_sub(a.y + 1);
-                            if (rel_row as usize) < app.status_scroll.viewport_height {
-                                let idx = app.status_scroll.offset + rel_row as usize;
-                                if idx < app.status_lines.len() {
-                                    app.status_selected = idx;
-                                }
-                            }
-                        } else {
-                            // Click in log panel
-                            app.focus = 0;
-                            let log_y = a.y + status_h + 1; // first inner row of log block
-                            let rel_row = mouse.row.saturating_sub(log_y);
-                            if (rel_row as usize) < app.scroll.viewport_height {
-                                let visible_idx = app.scroll.offset + rel_row as usize;
-                                if visible_idx < app.visible_indices.len() {
-                                    let idx = app.visible_indices[visible_idx];
-                                    if idx < app.lines.len() {
-                                    // Click on already-selected line → toggle expand
-                                    if idx == app.selected {
-                                        if let Some(hash) = app.selected_hash() {
-                                            if app.expanded_hash.as_deref() == Some(&hash) {
-                                                app.expanded_hash = None;
-                                                app.expanded_lines.clear();
-                                            } else {
-                                                app.expanded_hash = Some(hash.clone());
-                                                app.expanded_lines = crate::git::run_show(&hash);
-                                            }
-                                        }
-                                    }
-                                    app.selected = idx;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    _ => {}
-                },
-                Event::Resize(..) => {
-                    app.status_h_scroll = 0;
-                    app.h_scroll = 0;
-                    app.refresh();
-                },
-                _ => {}
+    init_logger();
+
+    let config_path = cli.config_path.unwrap_or_else(Config::default_path);
+    let saved_cfg = Config::load_from_path(&config_path);
+
+    let repo_root = resolve_repo_root(&cli.watch_dir);
+    let git_dir = resolve_git_dir(&repo_root);
+    let limit = cli.limit.unwrap_or(saved_cfg.log_limit).clamp(5, 500);
+
+    let mut repo = RepoState::new(&repo_root, git_dir.clone(), limit);
+    repo.show_full_paths = cli.full_paths.unwrap_or(saved_cfg.show_full_paths);
+    repo.collapse_stacks = cli.collapse_stacks.unwrap_or(saved_cfg.collapse_stacks);
+    repo.collapse_all = cli.collapse_all.unwrap_or(saved_cfg.collapse_all);
+    repo.view_idx = saved_cfg.view_index();
+    repo.github_badges_enabled = cli
+        .gh
+        .unwrap_or_else(|| saved_cfg.resolve_github_badges(repo.is_github_repo));
+    repo.refresh_sync();
+
+    let mut app = TuiApp::new(
+        repo,
+        saved_cfg,
+        Some(config_path),
+        cli.fixed_cols,
+        cli.fixed_rows,
+        get_log_path(),
+    );
+
+    if let Some(ref t) = cli.theme {
+        app.theme = Theme::from_name(t);
+    }
+    if let Some(c) = cli.collapse_status {
+        app.section_collapsed.insert("status".into(), c);
+    }
+    if let Some(c) = cli.collapse_diff {
+        app.section_collapsed.insert("diff".into(), c);
+    }
+    if let Some(c) = cli.collapse_log {
+        app.section_collapsed.insert("log".into(), c);
+    }
+    let mut expand_targets = cli.expand_targets;
+    if app.config.auto_expand_head && !expand_targets.iter().any(|t| t == "HEAD" || t == "@") {
+        expand_targets.push("HEAD".to_string());
+    }
+
+    for target in &expand_targets {
+        if let Some(hash) = app.repo.resolve_commit_hash(target) {
+            let exp = crate::git::fetch_commit_expansion(&app.repo.repo_root, &hash);
+            app.repo.expanded_commits.insert(hash, exp);
+        }
+    }
+
+    let is_tty = unsafe { crate::sys::isatty(0) == 1 && crate::sys::isatty(1) == 1 };
+    if cli.once || !is_tty {
+        println!("{}", app.render_once_plain());
+        return;
+    }
+
+    let wake_pipe = match WakePipe::new() {
+        Ok(wp) => wp,
+        Err(e) => {
+            eprintln!("watchgit: failed to create WakePipe: {}", e);
+            return;
+        }
+    };
+    let wake_w = wake_pipe.write_fd();
+    let wake_r = wake_pipe.read_fd();
+    app.wake_write_fd = wake_w;
+    setup_signals(wake_w);
+
+    let raw_guard = match TerminalRawGuard::enter() {
+        Ok(g) => g,
+        Err(e) => {
+            eprintln!("watchgit: failed to enter raw terminal mode: {}", e);
+            return;
+        }
+    };
+
+    // Kick off non-blocking GitHub PR/CI badge fetch
+    app.spawn_gh_pr_fetch();
+
+    // Background watcher thread (300ms fs_sig + focus-gated 4.5s poll)
+    let running = Arc::new(AtomicBool::new(true));
+    let bg_running = running.clone();
+    let bg_root = repo_root.clone();
+    let bg_git_dir = git_dir.clone();
+    let bg_tx = app.bg_tx.clone();
+    let bg_refresh_running = app.bg_refresh_running.clone();
+    let bg_action_running = app.bg_action_running.clone();
+    let bg_epoch = app.in_app_op_epoch.clone();
+    let bg_focused = app.terminal_focused.clone();
+    let bg_last_focus = app.last_focus_change_secs.clone();
+    let bg_last_activity = app.last_activity_secs.clone();
+    let bg_limit = app.shared_log_limit.clone();
+    let bg_view = app.shared_view_key.clone();
+    let bg_dirty = app.shared_dirty_paths.clone();
+
+    let bg_handle = std::thread::spawn(move || {
+        let mut last_sig = {
+            let dirty = bg_dirty.lock().map(|d| d.clone()).unwrap_or_default();
+            compute_fs_sig(&bg_root, &bg_git_dir, &dirty)
+        };
+        let mut last_epoch = bg_epoch.load(Ordering::SeqCst);
+        let mut tick = 0usize;
+
+        while bg_running.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(300));
+            if !bg_running.load(Ordering::SeqCst) {
+                break;
+            }
+            if bg_refresh_running.load(Ordering::SeqCst) || bg_action_running.load(Ordering::SeqCst)
+            {
+                continue;
+            }
+
+            let cur_epoch = bg_epoch.load(Ordering::SeqCst);
+            if cur_epoch != last_epoch {
+                last_epoch = cur_epoch;
+                let dirty = bg_dirty.lock().map(|d| d.clone()).unwrap_or_default();
+                last_sig = compute_fs_sig(&bg_root, &bg_git_dir, &dirty);
+                continue;
+            }
+
+            tick += 1;
+            let dirty = bg_dirty.lock().map(|d| d.clone()).unwrap_or_default();
+            let cur_sig = compute_fs_sig(&bg_root, &bg_git_dir, &dirty);
+            let mut should_refresh = false;
+            let mut reason = None;
+
+            if cur_sig != last_sig {
+                last_sig = cur_sig;
+                should_refresh = true;
+                reason = Some("Workspace/git change detected".to_string());
+            } else if tick % 15 == 0 {
+                let now = now_unix_secs();
+                let focused = bg_focused.load(Ordering::SeqCst);
+                let since_act = now.saturating_sub(bg_last_activity.load(Ordering::SeqCst));
+                let since_foc = now.saturating_sub(bg_last_focus.load(Ordering::SeqCst));
+                if (focused && since_act <= 900) || (!focused && since_foc <= 180) {
+                    should_refresh = true;
+                }
+            }
+
+            if should_refresh {
+                let lim = bg_limit.load(Ordering::SeqCst);
+                let view = bg_view
+                    .lock()
+                    .map(|v| v.clone())
+                    .unwrap_or_else(|_| "default".into());
+                let snap = fetch_repo_snapshot(&bg_root, &bg_git_dir, lim, &view);
+                let _ = bg_tx.send(BgEvent::RefreshDone {
+                    snap,
+                    toast: None,
+                    reason,
+                });
+                trigger_wake(wake_w);
+            }
+        }
+    });
+
+    log_msg("startup", &format!("repo={} limit={}", repo_root, limit));
+    let (mut last_cols, mut last_rows) = get_terminal_size();
+    app.render_frame();
+
+    let mut buf = [0u8; 1024];
+    while app.running && !SIGINT_TRIGGERED.load(Ordering::SeqCst) {
+        let (cur_cols, cur_rows) = get_terminal_size();
+        let cur_cols = app.fixed_cols.unwrap_or(cur_cols);
+        let cur_rows = app.fixed_rows.unwrap_or(cur_rows);
+
+        if SIGWINCH_TRIGGERED.swap(false, Ordering::SeqCst)
+            || cur_cols != last_cols
+            || cur_rows != last_rows
+        {
+            last_cols = cur_cols;
+            last_rows = cur_rows;
+            app.doc_dirty = true;
+            app.needs_redraw = true;
+        }
+
+        if let Some(until) = app.toast_until {
+            if Instant::now() >= until {
+                app.toast_until = None;
+                app.toast_msg.clear();
+                app.needs_redraw = true;
             }
         }
 
-        while rx.try_recv().is_ok() { last_fs = Instant::now(); }
-        if last_fs.elapsed() >= debounce && app.last_update.elapsed() >= debounce {
-            app.refresh();
+        if app.needs_redraw {
+            app.render_frame();
         }
-        // Fallback poll: refresh every N seconds even if watcher missed events
-        if last_poll.elapsed() >= poll_interval {
-            last_poll = Instant::now();
-            if app.last_update.elapsed() >= debounce {
-                app.refresh();
+
+        let mut poll_fds = [
+            PollFd {
+                fd: 0,
+                events: POLLIN,
+                revents: 0,
+            },
+            PollFd {
+                fd: wake_r,
+                events: POLLIN,
+                revents: 0,
+            },
+        ];
+        let res = unsafe { crate::sys::poll(poll_fds.as_mut_ptr(), 2, 250) };
+        if res < 0 {
+            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            break;
+        }
+
+        if (poll_fds[1].revents & POLLIN) != 0 {
+            drain_fd(wake_r);
+            app.process_bg_events();
+        }
+
+        if (poll_fds[0].revents & POLLIN) != 0 {
+            let n = unsafe {
+                crate::sys::read(0, buf.as_mut_ptr() as *mut std::os::raw::c_void, buf.len())
+            };
+            if n <= 0 {
+                break;
+            }
+            let s = String::from_utf8_lossy(&buf[..n as usize]);
+            app.handle_key_sequence(&s);
+            if app.needs_redraw {
+                app.render_frame();
             }
         }
     }
 
-    drop(watcher);
-    execute!(terminal.backend_mut(), crossterm::event::DisableMouseCapture, LeaveAlternateScreen)?;
-    disable_raw_mode()?;
-    terminal.show_cursor()?;
-    Ok(())
+    running.store(false, Ordering::SeqCst);
+    let _ = bg_handle.join();
+    drop(raw_guard);
+    log_msg("shutdown", "graceful exit");
 }

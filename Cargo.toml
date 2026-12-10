@@ -1,10 +1,19 @@
 [package]
 name = "watchgit"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
+rust-version = "1.80"
+description = "Zero-dependency interactive Git TUI with live refresh, custom DAG lane layout, and stack folding"
+license = "MIT"
+repository = "https://github.com/nathanmilot/watchgit"
+homepage = "https://github.com/nathanmilot/watchgit"
+readme = "README.md"
+keywords = ["git", "tui", "cli", "terminal", "developer-tools"]
+categories = ["command-line-utilities", "development-tools"]
 
-[dependencies]
-ratatui = "0.29"
-crossterm = { version = "0.28", features = ["event-stream"] }
-notify = { version = "7", default-features = false, features = ["macos_kqueue"] }
-arboard = "3"
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

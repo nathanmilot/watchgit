@@ -1,0 +1,26 @@
+# watchgit configuration
+# Press `,` or `C-x ,` inside watchgit to edit settings interactively.
+
+# Color theme: emerald, dark, light, terminal-green, terminal-cyan,
+# dracula, nord, catppuccin, gruvbox, solarized-dark
+theme = "emerald"
+
+# Section visibility & startup defaults
+collapse_status = false
+collapse_diff = false
+collapse_log = false
+collapse_stacks = false
+collapse_all = false
+always_show_status = false
+always_show_diff = false
+show_full_paths = false
+auto_expand_head = false
+
+# Interaction & log defaults
+# enter_action: copy, diff, stage, checkout, edit, menu
+enter_action = "copy"
+# default_view: default, mine, branches, all, stashes, conflicts
+default_view = "default"
+log_limit = 25
+# github_badges: auto, true, false
+github_badges = "auto"
