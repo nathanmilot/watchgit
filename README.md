@@ -1,8 +1,32 @@
 # watchgit
 
+[![CI](https://github.com/nathanmilot/watchgit/actions/workflows/ci.yml/badge.svg)](https://github.com/nathanmilot/watchgit/actions/workflows/ci.yml)
+![Dependencies](https://img.shields.io/badge/dependencies-0-13A10E)
+![Rust](https://img.shields.io/badge/rust-1.80%2B-orange)
+![License: MIT](https://img.shields.io/badge/license-MIT-blue)
+
 Zero-dependency interactive Git TUI with live filesystem watching, custom topological DAG lane layout, and multi-level stack folding.
 
 > **Note:** This repository is published as an open-source sample project and provided as-is under the MIT license. Community contributions, issues, and pull requests are not accepted—feel free to fork and adapt it for your own use.
+
+<p align="center">
+  <img src="assets/demo.gif" alt="watchgit interactive demo" width="880" />
+</p>
+
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/screenshot-overview.png" alt="watchgit overview: status, diff stats, and topological DAG" /><br />
+      <sub><strong>Overview</strong> — working copy status, diff stat meters, and colored DAG lanes</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/screenshot-folding.png" alt="watchgit stack folding and commit details drawer" /><br />
+      <sub><strong>Stack Folding &amp; Details</strong> — folded commit runs and inline commit drawer</sub>
+    </td>
+  </tr>
+</table>
 
 ## Features
 
