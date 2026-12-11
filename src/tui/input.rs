@@ -171,25 +171,17 @@ impl TuiApp {
             if is_double {
                 match self.overlay {
                     Overlay::None => self.toggle_selected_item(),
-                    Overlay::Palette => {
-                        if line.action == "palette_item" {
-                            self.run_palette_action(&line.target);
-                        }
+                    Overlay::Palette if line.action == "palette_item" => {
+                        self.run_palette_action(&line.target);
                     }
-                    Overlay::Settings => {
-                        if line.action == "setting_item" {
-                            self.adjust_setting(&line.target, true);
-                        }
+                    Overlay::Settings if line.action == "setting_item" => {
+                        self.adjust_setting(&line.target, true);
                     }
-                    Overlay::Reflog => {
-                        if line.action == "reflog_item" {
-                            self.safe_checkout(&line.target, false);
-                        }
+                    Overlay::Reflog if line.action == "reflog_item" => {
+                        self.safe_checkout(&line.target, false);
                     }
-                    Overlay::Branches => {
-                        if line.action == "branch_item" {
-                            self.checkout_branch_item(&line.target, line.secondary == "remote");
-                        }
+                    Overlay::Branches if line.action == "branch_item" => {
+                        self.checkout_branch_item(&line.target, line.secondary == "remote");
                     }
                     _ => {}
                 }

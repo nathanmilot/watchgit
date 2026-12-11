@@ -6,7 +6,6 @@ rust-version = "1.80"
 description = "Zero-dependency interactive Git TUI with live refresh, custom DAG lane layout, and stack folding"
 license = "MIT"
 repository = "https://github.com/nathanmilot/watchgit"
-homepage = "https://github.com/nathanmilot/watchgit"
 readme = "README.md"
 keywords = ["git", "tui", "cli", "terminal", "developer-tools"]
 categories = ["command-line-utilities", "development-tools"]
