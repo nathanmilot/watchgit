@@ -2,6 +2,8 @@
 
 Zero-dependency interactive Git TUI with live filesystem watching, custom topological DAG lane layout, and multi-level stack folding.
 
+> **Note:** This repository is published as an open-source sample project and provided as-is under the MIT license. Community contributions, issues, and pull requests are not accepted—feel free to fork and adapt it for your own use.
+
 ## Features
 
 - **Zero external crate dependencies**: Pure Rust `std` + POSIX FFI (`termios`, `poll`, `pipe`, `ioctl`). Fast builds, tiny binary.
@@ -105,7 +107,7 @@ Environment variables:
 - `src/tui/`: Document builder (`document.rs`), synchronized frame diff renderer (`render.rs`), input/mouse (`input.rs`), and action dispatch (`actions.rs`, `mod.rs`)
 - `src/config.rs` / `src/theme.rs` / `src/logger.rs` / `src/watcher.rs`: Persistence, themes, rotating logs, and fs signature hashing
 
-## Development
+## Building & Testing
 
 ```bash
 cargo fmt --all -- --check
