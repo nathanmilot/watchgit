@@ -490,7 +490,7 @@ fn safe_checkout_blocks_when_dirty_or_rebasing() {
 }
 
 #[test]
-fn collapse_all_default_and_single_unfold() {
+fn collapse_all_expand_stack_unfolds_every_commit() {
     let mut app = make_test_app();
     app.section_collapsed.insert("status".into(), true);
     app.section_collapsed.insert("diff".into(), true);
@@ -501,15 +501,36 @@ fn collapse_all_default_and_single_unfold() {
     assert!(plain.contains("3 stacked · abc1234"), "{plain}");
     assert!(!plain.contains("┌───"));
 
-    // Unfold just HEAD via Right -> HEAD box opens while the rest of the stack stays folded
+    // Expand the pill: every commit in the stack opens, not just HEAD.
     app.selected_key = "stack:abc1234".to_string();
     app.handle_key_sequence("\x1b[C");
     let after = strip_ansi(&app.render_once_plain());
-    assert!(after.contains("┌───"));
-    assert!(after.contains("● ▸ 2 stacked"), "{after}");
+    assert_eq!(app.selected_key, "commit:abc1234567890");
+    assert!(after.contains("┌───"), "{after}");
+    assert!(after.contains("Linear commit 1"), "{after}");
+    assert!(after.contains("Linear commit 2"), "{after}");
+    assert!(!after.contains("stacked"), "{after}");
 }
+
 #[test]
-fn left_refolds_stack_after_progressive_unfold() {
+fn collapse_stacks_expand_unfolds_whole_stack() {
+    let mut app = make_test_app();
+    app.repo.collapse_stacks = true;
+    app.doc_dirty = true;
+    let before = strip_ansi(&app.render_once_plain());
+    assert!(before.contains("2 stacked · def5678"), "{before}");
+
+    app.selected_key = "stack:def5678".to_string();
+    app.handle_key_sequence("\x1b[C");
+    let after = strip_ansi(&app.render_once_plain());
+    assert_eq!(app.selected_key, "commit:def5678901234");
+    assert!(after.contains("◯ def5678"), "{after}");
+    assert!(after.contains("◯ fed9876"), "{after}");
+    assert!(!after.contains("stacked"), "{after}");
+}
+
+#[test]
+fn left_refolds_expanded_stack_from_selected_commit() {
     let mut app = make_test_app();
     app.repo.collapse_all = true;
     for (h, s, parent) in [
@@ -527,25 +548,23 @@ fn left_refolds_stack_after_progressive_unfold() {
     app.doc_dirty = true;
     let render = |app: &mut TuiApp| strip_ansi(&app.render_once_plain());
     assert!(render(&mut app).contains("5 stacked · abc1234"));
-    app.selected_key = "stack:abc1234".to_string();
-    app.handle_key_sequence("\x1b[C"); // HEAD opens, everything below stays one stack
-    assert!(render(&mut app).contains("● ▸ 4 stacked"));
 
-    // Right on each stack head peels one commit off, like expanding 87d8e8f21 and the ones below it.
-    for head in ["stack:def5678", "stack:fed9876"] {
-        app.selected_key = head.to_string();
-        app.handle_key_sequence("\x1b[C");
-        render(&mut app);
-    }
-    assert!(render(&mut app).contains("● ▸ 2 stacked"));
+    // Right on the pill unfolds all five commits.
+    app.selected_key = "stack:abc1234".to_string();
+    app.handle_key_sequence("\x1b[C");
+    let all = render(&mut app);
+    assert!(!all.contains("stacked"), "{all}");
+    assert!(all.contains("Linear commit 1"), "{all}");
+    assert!(all.contains("Linear commit 4"), "{all}");
+    assert!(all.contains("┌───"), "{all}");
 
     // Left on the middle card folds it and everything below; the commit above stays open.
     app.selected_key = "commit:fed9876543210".to_string();
     app.handle_key_sequence("\x1b[D");
     assert_eq!(app.selected_key, "stack:fed9876");
     let plain = render(&mut app);
-    assert!(plain.contains("● ▸ 3 stacked"));
-    assert!(plain.contains("◯ def5678"));
+    assert!(plain.contains("● ▸ 3 stacked"), "{plain}");
+    assert!(plain.contains("◯ def5678"), "{plain}");
 
     // Left on the top card then takes everything below it.
     app.selected_key = "commit:def5678901234".to_string();
@@ -553,14 +572,14 @@ fn left_refolds_stack_after_progressive_unfold() {
     assert_eq!(app.selected_key, "stack:def5678");
     assert!(render(&mut app).contains("● ▸ 4 stacked"));
 
-    // Left on a pill split by a stray unfold override re-merges it.
-    app.handle_key_sequence("\x1b[C");
+    // A stray unfold override splits the pill; Left on it re-merges the whole run.
     app.repo.unfolded_commits.insert("c4".into());
     app.doc_dirty = true;
-    assert!(render(&mut app).contains("● ▸ 2 stacked"));
-    app.selected_key = "stack:fed9876".to_string();
-    app.handle_key_sequence("\x1b[D");
     assert!(render(&mut app).contains("● ▸ 3 stacked"));
+    app.selected_key = "stack:def5678".to_string();
+    app.handle_key_sequence("\x1b[D");
+    assert!(render(&mut app).contains("● ▸ 4 stacked"));
+    assert!(!app.repo.unfolded_commits.contains("c4"));
 }
 
 #[test]
@@ -817,16 +836,20 @@ fn enter_copies_on_folded_pills_instead_of_unfolding() {
     assert_eq!(app.toast_msg, "Copied branch: feat/watchgit");
     assert!(strip_ansi(&app.render_once_plain()).contains("3 stacked · abc1234"));
 
-    // Open HEAD; the ref-less stack below is a pill that copies its head hash and stays folded.
+    // Open HEAD and all commits below it.
     app.handle_key_sequence("\x1b[C");
     assert_eq!(app.selected_key, "commit:abc1234567890");
     let _ = app.render_once_plain();
-    app.selected_key = "stack:def5678".to_string();
+    // Fold the ref-less stack below HEAD back into a pill; Enter copies its head hash and stays folded.
+    app.selected_key = "commit:def5678901234".to_string();
+    app.handle_key_sequence("\x1b[D");
+    assert_eq!(app.selected_key, "stack:def5678");
+    let _ = app.render_once_plain();
     app.handle_key_sequence("\r");
     assert_eq!(app.toast_msg, "Copied: def5678");
     assert!(strip_ansi(&app.render_once_plain()).contains("● ▸ 2 stacked"));
 
-    // Right still unfolds the pill.
+    // Right still unfolds the whole pill.
     app.handle_key_sequence("\x1b[C");
     assert_eq!(app.selected_key, "commit:def5678901234");
 }

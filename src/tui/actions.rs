@@ -292,9 +292,20 @@ impl TuiApp {
                 }
             }
             "toggle_stack" => {
+                self.repo.folded_spans.remove(&line.target);
                 self.repo.folded_stacks.remove(&line.target);
                 if self.repo.collapse_all || self.repo.collapse_stacks {
-                    self.repo.unfolded_commits.insert(line.target.clone());
+                    if let Some(idx) = self
+                        .repo
+                        .log_entries
+                        .iter()
+                        .position(|e| !e.is_connector_only && e.hash == line.secondary)
+                    {
+                        let end = self.repo.stack_end(idx, false);
+                        for e in &self.repo.log_entries[idx..end] {
+                            self.repo.unfolded_commits.insert(e.short_hash.clone());
+                        }
+                    }
                 }
                 self.doc_dirty = true;
                 self.needs_redraw = true;

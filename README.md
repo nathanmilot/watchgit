@@ -34,7 +34,7 @@ Zero-dependency interactive Git TUI with live filesystem watching, custom topolo
 - **Custom DAG lane layout**: Draws forks, joins, merges, and lane crossings directly from `%P` parent hashes in topological order—no misaligned ASCII graph translation.
 - **3-level stack & deep-branch folding**:
   - `Left` folds a commit and the linear ref-less commits below it into a compact pill; `Left` again deep-folds an entire side-branch span without leaving dangling lanes.
-  - `Right` reverses one level at a time or peels commits off a stack.
+  - `Right` reverses deep folding or unfolds the entire stack.
 - **Filled ref pills & PR/CI badges**: Ordered `main`/`master` > current branch > local > tag > remote, with clickable `+N` / `‹` overflow expansion and async GitHub PR/CI status via `gh`.
 - **Flicker-free synchronized rendering**: Uses `?2026h` / `?2026l` synchronized output with row-level diffing, SGR mouse support, and `DECSET 1004` focus-aware refresh.
 - **10 built-in themes**: `emerald` (default), `dark`, `light`, `terminal-green`, `terminal-cyan`, `dracula`, `nord`, `catppuccin`, `gruvbox`, `solarized-dark`.
