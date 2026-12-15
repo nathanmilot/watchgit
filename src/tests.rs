@@ -155,6 +155,19 @@ fn themes_cycle_all_ten() {
 }
 
 #[test]
+fn footer_close_brackets_keep_footer_colors() {
+    let mut app = make_test_app();
+    let row = app.build_bottom_strip_lines(120, 30, 20).remove(0);
+    let t = Theme::emerald();
+    assert!(row.contains(&format!("{}]{}", t.footer_bracket_fg, crate::ansi::RESET)));
+    assert!(row.contains(&format!(
+        "{}]{}",
+        t.footer_inactive_bracket_fg,
+        crate::ansi::RESET
+    )));
+}
+
+#[test]
 fn config_toml_roundtrip() {
     let cfg = Config {
         theme: "catppuccin".into(),

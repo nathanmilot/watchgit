@@ -92,7 +92,10 @@ impl TuiApp {
             } else {
                 t.footer_btn_fg
             };
-            let seg = format!("{}{}[{}{}{}{}]", fbg, brk, fg, label, brk, RESET);
+            let seg = format!(
+                "{}{}[{}{}{}{}{}]{}",
+                fbg, brk, fg, label, RESET, fbg, brk, RESET
+            );
             buf.push_str(&seg);
             let w = v_len(&seg);
             *cur_col += w;
@@ -236,7 +239,10 @@ impl TuiApp {
             } else {
                 t.footer_inactive_btn_fg
             };
-            let seg = format!("{}{}[{}{}{}{}{}] ", fbg, brk, fg, lbl, arrow, brk, RESET);
+            let seg = format!(
+                "{}{}[{}{}{}{}{}{}]{} ",
+                fbg, brk, fg, lbl, arrow, RESET, fbg, brk, RESET
+            );
             let w = v_len(&seg);
             right_specs.push((rcol, rcol + w.saturating_sub(1), act.to_string()));
             right.push_str(&seg);
